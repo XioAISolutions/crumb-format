@@ -50,7 +50,7 @@ from crumb_core import (  # noqa: F401  (re-exported for backwards compatibility
     render_crumb,
 )
 
-CLI_VERSION = "1.6.0"
+CLI_VERSION = "1.6.1"
 # Mirrors cli.transcripts.FORMATS. Duplicated as a literal so building the
 # argument parser doesn't pull in the transcript readers on every CLI start;
 # tests assert the two stay in sync.
@@ -5841,8 +5841,11 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     )
 
     repo_root = Path(__file__).resolve().parent.parent
-    validate_py = repo_root / "validators" / "validate.py"
-    validate_js = repo_root / "validators" / "validate.js"
+    validators = repo_root / "crumb_core" / "validators"
+    if not validators.is_dir():
+        validators = repo_root / "validators"
+    validate_py = validators / "validate.py"
+    validate_js = validators / "validate.js"
     _doctor_check(
         "Python validator",
         validate_py.exists(),

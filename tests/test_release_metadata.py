@@ -156,14 +156,22 @@ def test_branch_push_cannot_republish_an_existing_version():
     decide = next(
         step for step in jobs["gate"]["steps"] if step.get("id") == "decide"
     )
-    assert "refs/tags/$TAG" in decide["run"], "gate no longer checks for the tag"
-
+    assert decide["run"] == "python scripts/publish_gate.py"
+    assert "recovery" in workflow["on"]["workflow_dispatch"]["inputs"]
+    assert jobs["gate"]["steps"][0]["with"]["fetch-depth"] == 0
+    assert jobs["build"]["steps"][0]["with"]["ref"] == "${{ needs.gate.outputs.source }}"
     for name in ("build", "release", "publish"):
-        assert jobs[name]["if"] == "needs.gate.outputs.release == 'true'", (
-            f"job {name!r} does not honour the gate; a merge to main after a "
-            "release would rebuild and re-upload the published version"
-        )
+        assert "needs.gate.outputs.release == 'true'" in jobs[name]["if"]
         assert "gate" in jobs[name]["needs"]
+
+    assert "needs.gate.outputs.recover == 'false'" in jobs["release"]["if"]
+    publish = jobs["publish"]
+    assert "needs.build.result == 'success'" in publish["if"]
+    assert "recover == 'true' && needs.release.result == 'skipped'" in publish["if"]
+    assert "recover == 'false' && needs.release.result == 'success'" in publish["if"]
+    assert publish["environment"]["name"] == "pypi"
+    assert publish["permissions"] == {"id-token": "write"}
+    assert publish["steps"][-1]["with"]["skip-existing"] is False
 
 
 def test_release_check_script_runs_clean():

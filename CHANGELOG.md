@@ -1,8 +1,14 @@
 # Changelog
 
+## v1.6.1 (unreleased)
+
+- Keep development builds distinct from the October 1 tag. Publication is on hold.
+- Support recovery of reviewed GitHub release files after an interrupted PyPI upload.
+- Include both standalone validators in the installed package.
+
 ## v1.6.0
 
-Unreleased trunk version bump: unblocks receipt-batch merges while v1.5.0 stays the published tag.
+Originally intended as a development bump. GitHub created the release on October 1, 2026. The initial PyPI upload failed during the Trusted Publishing exchange.
 
 ## v1.5.0
 

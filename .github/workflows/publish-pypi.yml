@@ -1,25 +1,8 @@
 name: Publish to PyPI
 
-# Three ways in, one of which needs no human and no tag push.
-#
-# History, because it explains every line below. The workflow first fired on
-# `release: published`, which required a human to create a GitHub Release by
-# hand. Between May 2026 and August 2026 nobody did, so it never ran once —
-# PyPI stayed on 0.2.0 from April while the repository moved to 1.1.0 and
-# gained ~40 commands. That was fixed by making a tag push sufficient.
-#
-# Then the tag push turned out not to be reachable either. docs/RELEASING.md
-# had already recorded that tag pushes "have historically 403'd" from this
-# org's automation; they still do — `git push origin v1.2.0` is rejected at
-# `git-receive-pack` for refs outside the session's allowed branch, and the
-# Actions dispatch API answers 403 for the same identity. A release path that
-# only a human at an unrestricted terminal can walk is how this package went
-# stale for four months.
-#
-# So: a merge to main carrying a version that has never been tagged releases
-# itself. The `gate` job is what keeps that safe — it publishes only when
-# `refs/tags/v<version>` does not already exist, so ordinary merges to main
-# after a release are no-ops rather than republish attempts.
+# A new version on main still releases automatically. An existing tag is
+# never permission to republish from main. Recover its reviewed files by
+# dispatch only, without recreating or editing the GitHub release.
 
 on:
   push:
@@ -32,6 +15,10 @@ on:
       tag:
         description: Exact release tag, for example v1.2.0
         required: true
+        type: string
+      recovery:
+        description: "Existing release only. Commit SHA, wheel SHA-256 and sdist SHA-256, separated by spaces"
+        required: false
         type: string
 
 concurrency:
@@ -50,41 +37,22 @@ jobs:
     outputs:
       tag: ${{ steps.decide.outputs.tag }}
       release: ${{ steps.decide.outputs.release }}
+      source: ${{ steps.decide.outputs.source }}
+      recover: ${{ steps.decide.outputs.recover }}
+      existing: ${{ steps.decide.outputs.existing }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - id: decide
         env:
           DISPATCH_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          if [ -n "${DISPATCH_TAG:-}" ]; then
-            TAG="$DISPATCH_TAG"
-            REASON="workflow_dispatch"
-            DELIBERATE=yes
-          elif [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.ref_name }}"
-            REASON="tag push"
-            DELIBERATE=yes
-          else
-            VERSION="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
-            TAG="v$VERSION"
-            REASON="push to ${{ github.ref_name }} at version $VERSION"
-            DELIBERATE=no
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-          # A branch push releases only the first time it sees a new version.
-          # Tag pushes and explicit dispatches are deliberate acts, so they
-          # proceed even when the tag already exists.
-          if [ "$DELIBERATE" = no ] && git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::$TAG is already tagged; nothing to release ($REASON)."
-          else
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Releasing $TAG ($REASON)."
-          fi
+          RECOVERY: ${{ inputs.recovery }}
+        run: python scripts/publish_gate.py
 
   build:
     needs: [gate]
@@ -97,7 +65,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.gate.outputs.source }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -113,7 +83,27 @@ jobs:
         run: python -m pytest tests/ -q
 
       - name: Build wheel and source distribution
+        if: needs.gate.outputs.recover == 'false'
         run: python -m build --outdir dist
+
+      # Use only the original bytes. Never substitute a rebuild on a failed download.
+      - name: Fetch and authenticate both original distributions
+        if: needs.gate.outputs.recover == 'true'
+        env:
+          RECOVERY: ${{ inputs.recovery }}
+        run: |
+          set -euo pipefail
+          read -r commit wheel_hash sdist_hash <<< "$RECOVERY"
+          test "$(git rev-parse HEAD)" = "$commit"
+          test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$commit"
+          wheel="crumb_format-${RELEASE_TAG#v}-py3-none-any.whl"
+          sdist="crumb_format-${RELEASE_TAG#v}.tar.gz"
+          mkdir dist
+          for name in "$wheel" "$sdist"; do
+            curl --proto '=https' -fsSL --max-time 60 --retry 2 -o "dist/$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$name"
+          done
+          printf '%s  %s\n' "$wheel_hash" "dist/$wheel" "$sdist_hash" "dist/$sdist" | sha256sum -c -
 
       - name: Validate distribution metadata
         run: python -m twine check dist/*
@@ -122,6 +112,8 @@ jobs:
       # artifact outside the source tree and run the README's own quickstart.
       # A release that cannot execute its own documentation must not ship.
       - name: Smoke-test the built wheel outside the source tree
+        env:
+          RECOVER: ${{ needs.gate.outputs.recover }}
         run: |
           python -m venv /tmp/crumb-release-venv
           /tmp/crumb-release-venv/bin/python -m pip install --upgrade pip
@@ -129,6 +121,13 @@ jobs:
           CRUMB=/tmp/crumb-release-venv/bin/crumb
           "$CRUMB" --version
           "$CRUMB" doctor
+          # Historical wheels predate the bundled validators.
+          if [[ "$RECOVER" == false ]]; then
+            validators=$(/tmp/crumb-release-venv/bin/python -I -c \
+              'import crumb_core, pathlib; print(pathlib.Path(crumb_core.__file__).parent / "validators")')
+            test -s "$validators/validate.py"
+            test -s "$validators/validate.js"
+          fi
           "$CRUMB" --help-all > /dev/null
           cp examples/transcript-checkout-openai.json /tmp/transcript.json
           cd /tmp
@@ -136,6 +135,13 @@ jobs:
           "$CRUMB" validate handoff.crumb
           "$CRUMB" measure handoff.crumb --source transcript.json --json > measure.json
           python -c "import json; d=json.load(open('measure.json')); assert d['tokens']['saved_pct'] > 80, d"
+
+      # Both files must pass validation, even when only one is missing on PyPI.
+      - name: Exclude the file already verified on PyPI
+        if: needs.gate.outputs.existing != ''
+        env:
+          EXISTING: ${{ needs.gate.outputs.existing }}
+        run: rm -- "dist/$EXISTING"
 
       - name: Upload distributions
         uses: actions/upload-artifact@v4
@@ -147,7 +153,7 @@ jobs:
 
   release:
     needs: [gate, build]
-    if: needs.gate.outputs.release == 'true'
+    if: needs.gate.outputs.release == 'true' && needs.gate.outputs.recover == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,12 +174,18 @@ jobs:
           generate_release_notes: true
           files: dist/*
           fail_on_unmatched_files: true
+          overwrite_files: false
           draft: false
           prerelease: false
 
   publish:
     needs: [gate, build, release]
-    if: needs.gate.outputs.release == 'true'
+    # Recovery deliberately skips the contents:write job. Never bypass a failed build.
+    if: >-
+      needs.gate.result == 'success' && !cancelled() &&
+      needs.gate.outputs.release == 'true' && needs.build.result == 'success' &&
+      ((needs.gate.outputs.recover == 'false' && needs.release.result == 'success') ||
+       (needs.gate.outputs.recover == 'true' && needs.release.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       # Trusted Publishing: PyPI verifies this workflow's OIDC identity, so no
@@ -189,11 +201,32 @@ jobs:
         with:
           name: python-package-${{ needs.gate.outputs.tag }}
           path: dist/
+      # Check again in a clean job after the wheel ran. No repository code here.
+      - name: Verify the exact recovery upload
+        if: needs.gate.outputs.recover == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.gate.outputs.tag }}
+          RECOVERY: ${{ inputs.recovery }}
+          EXISTING: ${{ needs.gate.outputs.existing }}
+        run: |
+          python3 -I - <<'PYTHON'
+          import hashlib, os
+          from pathlib import Path
+
+          version = os.environ["RELEASE_TAG"][1:]
+          _, wheel, sdist = os.environ["RECOVERY"].split()
+          expected = {f"crumb_format-{version}-py3-none-any.whl": wheel,
+                      f"crumb_format-{version}.tar.gz": sdist}
+          if os.environ["EXISTING"]:
+              del expected[os.environ["EXISTING"]]
+          actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in Path("dist").iterdir()}
+          if actual != expected:
+              raise SystemExit("Recovery files changed after validation")
+          PYTHON
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
           print-hash: true
-          # A re-run after a partial failure should not die on the files that
-          # already landed. PyPI rejects duplicate uploads by design.
-          skip-existing: true
+          # Recovery filters only hash-matched files. Surface any subsequent race.
+          skip-existing: false
