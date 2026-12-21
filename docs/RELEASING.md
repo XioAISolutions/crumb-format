@@ -1,37 +1,27 @@
 # Releasing crumb-format
 
-**Merging a version bump to `main` is the release.** Everything else is
-automation. Land a PR that sets the new version in `pyproject.toml`,
-`cli/crumb.py`, and `CHANGELOG.md`, and the merge publishes it.
+## Development hold
 
-There is no separate ceremony, and nothing to remember to do afterwards. The
-publish workflow reads the version from `pyproject.toml`, checks whether
-`v<version>` has ever been tagged, and releases it if not — creating the tag,
-the GitHub Release, and the PyPI upload in one run. Merges that do not change
-the version see an existing tag and stop at the gate.
+The file `.github/release-hold` contains one exact tag. While it contains
+`v1.6.1`, main builds stop at the publication gate for that version. Tag pushes,
+manual releases and the local upload script also refuse it. Explicit recovery
+of the earlier `v1.6.0` assets remains independent. The weekly drift check
+still compares the current development version with PyPI.
 
-## The other two entry points
+Removing the hold from an untagged version on main can publish it immediately.
+Only remove it as part of an approved release, with the changelog finalized.
 
-Both still work and both are honoured even when the tag already exists, since
-each is a deliberate act:
+## New releases
 
-```bash
-# A tag push, if your credentials can create tags on this repo:
-git checkout main && git pull origin main
-python scripts/release_check.py          # versions, docs, publish path
-git tag -a v1.2.0 -m "v1.2.0"
-git push origin v1.2.0
+A push to `main` with a new, untagged version outside the hold starts publication automatically.
+Treat merging a version bump as a release action. The other supported entry points
+are a new tag push or a manual dispatch of `publish-pypi.yml` with the matching
+`tag` input. Use stable `vX.Y.Z` tags. Leave `recovery` empty for a new release.
 
-# Or dispatch it by hand from the Actions tab ("Publish to PyPI" → Run
-# workflow → tag: v1.2.0), which needs `actions: write`.
-```
-
-Any of the three triggers `.github/workflows/publish-pypi.yml`, which verifies the
-release metadata, runs the tests, builds the wheel, **installs it into a clean
-venv outside the source tree and runs the README's own quickstart against it**,
-creates the GitHub Release, and publishes to PyPI via Trusted Publishing (no
-API token required). `.github/workflows/verify-pypi.yml` then reinstalls from
-the public index on 3.10/3.11/3.12 and re-runs the quickstart.
+The workflow checks metadata, runs pytest, builds a wheel and source distribution,
+checks them with Twine and runs the README quickstart against the installed wheel
+in a clean environment. It creates the GitHub release before publishing on PyPI.
+A successful GitHub release alone cannot establish that PyPI received either file.
 
 ## Why this document changed
 
@@ -40,7 +30,7 @@ repository moved to 1.1.0 and gained ~40 commands. Anyone who ran
 `pip install crumb-format` in that window got a package where the README's own
 first command did not exist.
 
-Three compounding causes, all now fixed:
+The project previously encountered three causes of drift.
 
 1. The publish workflow triggered on `release: published`, requiring a
    hand-created GitHub Release. Between the workflow landing (May 28) and
@@ -64,24 +54,11 @@ Three compounding causes, all now fixed:
    `detect-drift` job now does, and `scripts/release_check.py --check-pypi`
    does it on demand.
 
-## Manual fallback
+## Trusted Publishing
 
-`scripts/publish.sh` still works for a local upload if CI is unavailable, and
-needs PyPI credentials in `~/.pypirc`. Prefer the tag path — the manual script
-skips the out-of-tree install proof, which is the check that catches a wheel
-that cannot run its own documentation.
-
-## One-time setup: register the trusted publisher on PyPI
-
-**Do this before the first automated release, or the publish job fails at the
-last step.** The workflow authenticates to PyPI with
-[Trusted Publishing](https://docs.pypi.org/trusted-publishers/) — GitHub mints
-a short-lived OIDC token and PyPI verifies it — so there is no API token to
-store, rotate, or leak. PyPI will only accept that token if a publisher with
-matching claims has been registered by hand, once:
-
-**pypi.org → `crumb-format` → Manage → Publishing → Add a new publisher →
-GitHub**
+Check [Trusted Publishing](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)
+on the existing `crumb-format` project. A project owner can verify the publisher under
+Manage → Publishing. Use these values for CRUMB.
 
 | Field | Value |
 | --- | --- |
@@ -90,37 +67,46 @@ GitHub**
 | Workflow name | `publish-pypi.yml` |
 | Environment name | `pypi` |
 
-All four must match exactly. The environment name is the one that is easiest
-to miss and it is not optional: the publish job declares
-`environment: name: pypi`, so the OIDC subject is
-`repo:XioAISolutions/crumb-format:environment:pypi`, and a publisher
-registered without it will not match.
+Use the workflow filename without the path. PyPI allows the environment field
+to be left blank. This project uses the `pypi` environment. Check its reviewers and allowed
+workflow refs on GitHub. Only the isolated publish job needs `id-token: write`.
+An `invalid-publisher` exchange means PyPI could not match the token's claims.
+Resolve the registration with the owner before retrying. Never add a token fallback.
 
-If this is missing, the run reaches PyPI and is refused:
+## Recover an existing release
 
-```
-Trusted publishing exchange failure:
-* `invalid-publisher`: valid token, but no corresponding publisher
-```
+A push to `main` for a tagged version stops before the build and warns if PyPI
+lacks either distribution. It cannot substitute the current tree for the tag.
 
-That is not a build failure — the wheel is already built, verified, and
-attached to the GitHub Release by that point. Register the publisher, then
-re-run the failed `publish` job, or dispatch the workflow with the tag you
-are releasing. Both paths are deliberate, so both proceed even though the tag
-already exists.
+1. Confirm release intent. Inspect the exact version at
+   `https://pypi.org/pypi/crumb-format/X.Y.Z/json`, including filenames, yanks and
+   SHA-256 values. Only a 404 signals absence. Stop on ambiguous responses.
+2. Resolve the original tag to its full commit. Verify the published GitHub
+   release targets that SHA and independently review both original assets against
+   the tagged source and build history. Stop for missing assets, non-SHA targets,
+   changed tags or digest conflicts. Changed package contents need a new version.
+3. After approval, dispatch **Publish to PyPI** from an allowed, reviewed branch
+   containing this workflow and its gate. Do not select an old tag as the workflow
+   ref. Supply `tag=vX.Y.Z` and `recovery="<commit> <wheel-sha256> <sdist-sha256>"`
+   with lowercase hex values and single spaces. This can publish immediately.
+4. Check that the build uses the tag commit, validates both original assets and
+   skips the GitHub release job. The publisher receives only missing files.
+   Matching pairs are a no-op. If an upload races or fails, inspect PyPI again
+   and use a fresh dispatch with the same reviewed pins.
+5. Verify both public hashes. Explicitly dispatch `verify-pypi.yml` from `main`
+   with `version=X.Y.Z` for the Python 3.10–3.12 public-install matrix. Scheduled
+   runs only check drift. A release created by the workflow token may not
+   trigger a separate run.
 
-The old instructions here described generating an API token and writing
-`~/.pypirc`. Those are only needed for the manual `scripts/publish.sh`
-fallback below, not for the automated path.
+## Local tooling for new releases only
 
 ```bash
 # Modern toolchain for local builds (PEP 639 license metadata needs packaging>=24.2)
 pip install --upgrade build twine 'packaging>=24.2'
 ```
 
-## Per-release path
-
-Use the bundled script:
+The bundled script can upload directly with local credentials. It skips the
+isolated wheel smoke test. Keep it out of the recovery procedure.
 
 ```bash
 git checkout main
@@ -152,17 +138,16 @@ Reject paths:
 | Step | What |
 |---|---|
 | 1 | All PRs merged into `main` |
-| 2 | `cli/crumb.py:CLI_VERSION` and `pyproject.toml:version` match the target version |
+| 2 | CLI, pyproject and both `.claude-plugin` manifests match the target version |
 | 3 | `tests/test_crumb.py:TestCliVersion` asserts the new version string |
 | 4 | `CHANGELOG.md` has a `## vX.Y.Z` heading at the top |
 | 5 | `python3 -m pytest tests/ -q` is green |
 | 6 | `python3 validators/validate.py examples/*.crumb fixtures/valid/*.crumb fixtures/extensions/*.crumb` is OK on every file |
 | 7 | `node validators/validate.js <files>` is OK on every file |
 | 8 | `python scripts/release_check.py` exits 0 |
-| 9 | Tag: `git tag -a vX.Y.Z -m "vX.Y.Z"` |
-| 10 | **`git push origin vX.Y.Z`** — this is the release. Not optional. If it 403s, fix the token or branch protection; skipping it is why PyPI sat four months stale |
-| 11 | Watch `publish-pypi.yml` go green; confirm the GitHub Release was created |
-| 12 | Confirm `pip install crumb-format==X.Y.Z` resolves from public PyPI, and that `verify-pypi.yml` passed on all three Python versions |
+| 9 | Watch the selected release run and check both GitHub assets |
+| 10 | Confirm PyPI serves the intended version and both matching hashes |
+| 11 | Dispatch the public-install matrix and verify all three Python versions |
 
 ## Version policy
 
@@ -176,9 +161,10 @@ Per the 1.0.0 release commitment:
 
 **`twine check` fails with `unrecognized field 'license-expression'`** — your `packaging` is too old. `pip install --upgrade 'packaging>=24.2'`.
 
-**Upload returns `403 Forbidden`** — your API token is wrong, expired, or scoped to the wrong project.
-
-**Upload returns `400 File already exists`** — the version is already on PyPI; you can't re-upload an existing version. Bump the version (even a patch like `1.0.0.post1`) and retry.
+**Duplicate filename** — inspect the existing file's SHA-256 before retrying.
+[PyPI forbids filename reuse](https://docs.pypi.org/publishing/troubleshooting/),
+even after deletion. Recover matching partial uploads as above. Use a new version
+for different files or a previously used filename that PyPI has retired.
 
 **TestPyPI upload succeeds but `pip install -i ...` fails to find the package** — TestPyPI sometimes lags by a minute on indexing. Wait and retry.
 
