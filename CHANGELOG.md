@@ -1,8 +1,13 @@
 # Changelog
 
+## v1.6.1 (unreleased)
+
+- Add offline successor checks for Grace handoffs with `crumb successor pack` and `crumb successor check`.
+- The working version is held by `.github/release-hold`. Keep that file in place until publication is approved.
+
 ## v1.6.0
 
-Unreleased trunk version bump: unblocks receipt-batch merges while v1.5.0 stays the published tag.
+GitHub tagged this version on October 1, 2026.
 
 ## v1.5.0
 
