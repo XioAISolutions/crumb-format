@@ -36,6 +36,7 @@ agentauth-mcp = "mcp.agentauth_server:main"
 py-modules = ["crumb_cli"]
 packages = [
     "crumb_core",
+    "crumb_core.continuity",
     "crumb_core.validators",
     "cli",
     "agentauth",
@@ -51,9 +52,11 @@ packages = [
 # distribution.
 
 [tool.setuptools.package-dir]
+"crumb_core.continuity" = "continuity"
 "crumb_core.validators" = "validators"
 
 [tool.setuptools.package-data]
+"crumb_core.continuity" = ["successor.mjs", "cli.mjs"]
 "crumb_core.validators" = ["validate.js"]
 
 [project.optional-dependencies]

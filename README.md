@@ -42,6 +42,15 @@ injects at most once per session even if the hook is registered twice (plugin
 against the current tree rather than trusting a snapshot. It cannot fail the
 session it is attached to: every problem exits 0 with the reason on stderr.
 
+## Validate a successor
+
+For supervised handoffs, [check a proposed plan](docs/SUCCESSOR.md) against
+the latest site evidence, a host-selected model and an optional robot profile.
+`crumb successor pack` emits a v1.4 task. `crumb successor check` tests the
+proposal against the original rationale, ordered steps and current constraints.
+A passing result grants no execution rights. The optional commands use Node.js
+18+ and the same offline module as browser and server callers.
+
 ## Where it reads from
 
 | Source | How |

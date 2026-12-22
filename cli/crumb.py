@@ -726,6 +726,45 @@ def _humanize_age(seconds: float) -> str:
     return f"{round(hours / 24)} days"
 
 
+def cmd_successor(args: argparse.Namespace) -> None:
+    """Run the same bounded, offline validation as browser and server clients."""
+    def unique_keys(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return dict(pairs)
+
+    def read_bounded(path):
+        with Path(path).open('rb') as source:
+            raw = source.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError("input too large")
+        return raw.decode('utf-8')
+
+    def read_json(path):
+        return json.loads(read_bounded(path), object_pairs_hook=unique_keys)
+
+    root = Path(__file__).resolve().parent.parent
+    bridge = root / "crumb_core" / "continuity" / "cli.mjs"
+    if not bridge.is_file():
+        bridge = root / "continuity" / "cli.mjs"  # source checkout
+    node = shutil.which('node')
+    if not node or not bridge.is_file():
+        print("crumb successor requires Node.js 18+ and the bundled continuity module", file=sys.stderr)
+        sys.exit(2)
+
+    try:
+        request = {'current': read_json(args.current)}
+        if args.action == 'check':
+            request.update(handoff=read_bounded(args.handoff), profile=read_json(args.profile),
+                           candidate=read_json(args.candidate))
+        result = subprocess.run([node, str(bridge), args.action],
+                                input=json.dumps(request, allow_nan=False).encode(), timeout=10)
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+        print("crumb successor: check input files, JSON keys and 1 MiB limit", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(result.returncode)
+
+
 def cmd_resume(args: argparse.Namespace) -> None:
     """Inject the last session's crumb into a new one, from a SessionStart hook.
 
@@ -5976,7 +6015,7 @@ def build_parser() -> argparse.ArgumentParser:
           Inspect:   validate   inspect   diff   search   bench   measure   verify
           Edit:      append   log   dream   merge   watch
           Optimize:  optimize   lint   metalk
-          Handoff:   handoff   receive   resume   export
+          Handoff:   handoff   receive   resume   export   successor
           Memory:    palace   wake   reflect   classify
           Format:    bridge   resolve   hash   delta   apply   seen
           Governance:passport   policy   audit   scan   comply   webhook   guardrails
@@ -6004,6 +6043,17 @@ def build_parser() -> argparse.ArgumentParser:
         dest='command', required=False, metavar='<command>',
         parser_class=_FriendlyArgumentParser,
     )
+
+    successor = sub.add_parser('successor', help='Pack or check a Grace continuity handoff (Node.js 18+).')
+    actions = successor.add_subparsers(dest='action', required=True)
+    pack = actions.add_parser('pack', help='Write a strict v1.4 task to stdout.')
+    pack.add_argument('current', help='Trusted snapshot JSON file.')
+    check = actions.add_parser('check', help='Check a proposed successor without granting execution.')
+    check.add_argument('handoff', help='Original .crumb file.')
+    check.add_argument('--current', required=True, help='Independently loaded current snapshot JSON.')
+    check.add_argument('--profile', required=True, help='Trusted model and robot profile JSON.')
+    check.add_argument('--candidate', required=True, help='Untrusted proposal JSON.')
+    successor.set_defaults(func=cmd_successor)
 
     # hello — first-run walkthrough
     hello_cmd = sub.add_parser(
