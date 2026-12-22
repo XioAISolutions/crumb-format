@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crumb-format"
-version = "1.6.0"
+version = "1.6.1"
 # The shadow-AI scanner substring-matches vendor names in this file and reports
 # them as SDK dependencies. Naming a model vendor here produced a permanent HIGH
 # finding on a package that has zero required dependencies. Naming the products
@@ -36,6 +36,7 @@ agentauth-mcp = "mcp.agentauth_server:main"
 py-modules = ["crumb_cli"]
 packages = [
     "crumb_core",
+    "crumb_core.continuity",
     "cli",
     "agentauth",
     "mcp",
@@ -48,6 +49,12 @@ packages = [
 # `pip install crumb-format` carry a homegrown LM. The source stays in this
 # repository and `python -m crumb_wavelm.setup_standalone` builds it as its own
 # distribution.
+
+[tool.setuptools.package-dir]
+"crumb_core.continuity" = "continuity"
+
+[tool.setuptools.package-data]
+"crumb_core.continuity" = ["successor.mjs", "cli.mjs"]
 
 [project.optional-dependencies]
 # Kept so `pip install 'crumb-format[llm]'` still resolves for anyone with it

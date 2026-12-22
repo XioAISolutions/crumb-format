@@ -69,6 +69,13 @@ if [[ -z "$VERSION" ]]; then
     echo "ERROR: could not parse 'version' from pyproject.toml" >&2
     exit 1
 fi
+if [[ -e .github/release-hold ]]; then
+    held=$(cat .github/release-hold)
+    if [[ ! "$held" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$held" == "v$VERSION" ]]; then
+        echo "ERROR: check .github/release-hold before publishing v$VERSION" >&2
+        exit 1
+    fi
+fi
 echo "==> Releasing crumb-format v${VERSION}"
 
 # Sanity: CHANGELOG mentions this version. Match exactly:

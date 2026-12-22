@@ -75,6 +75,18 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+          # The release checks require a new working version for changes
+          # after a tag. A version on hold must never reach publication.
+          if [[ -e .github/release-hold ]]; then
+            held=$(cat .github/release-hold)
+            [[ "$held" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            if [[ "$TAG" == "$held" ]]; then
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::$TAG is on release hold."
+              exit 0
+            fi
+          fi
+
           # A branch push releases only the first time it sees a new version.
           # Tag pushes and explicit dispatches are deliberate acts, so they
           # proceed even when the tag already exists.
